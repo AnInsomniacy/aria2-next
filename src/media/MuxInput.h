@@ -58,7 +58,14 @@ struct Input {
 };
 using Inputs = std::vector<std::unique_ptr<Input>>;
 void check(int result);
-bool sameCodec(const AVCodecParameters*, const AVCodecParameters*);
+// Whether samples described by `next` may follow those of `first` in one
+// output track without re-encoding. Encoders and inserted segments (such as
+// ads behind an HLS discontinuity) often change only their parameter sets;
+// H.264 and HEVC periods in Annex B carry those in-band, so the track
+// continues.
+// Audio must keep its codec, rate and channels. Anything else must match.
+bool continuesCodec(const AVCodecParameters* first,
+                    const AVCodecParameters* next);
 int64_t subtitleOffset(const std::string& path);
 // The leading ID3 tag of a packed audio segment (RFC 8216 3.4): its size in
 // bytes (0 without one) and the transport timestamp of its PRIV frame.

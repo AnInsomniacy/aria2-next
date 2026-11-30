@@ -18,6 +18,7 @@
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/json/array.hpp>
+#include <spdlog/fmt/chrono.h>
 
 #include <algorithm>
 #include <bit>
@@ -324,8 +325,10 @@ HttpTask::HttpTask(Engine& engine, Gid gid, std::shared_ptr<Options> options,
 {
   for (auto& uri : uris) {
     const auto parts = uri::parse(uri);
-    sources_.push_back(
-        Source{.uri = std::move(uri), .host = parts ? parts->host : ""});
+    const auto until = uri::signedUntil(uri);
+    sources_.push_back(Source{.uri = std::move(uri),
+                              .host = parts ? parts->host : "",
+                              .signedUntil = until});
   }
 }
 
@@ -493,10 +496,18 @@ std::optional<size_t> HttpTask::pickSource()
 {
   const auto perHost = options().integer("max-connection-per-server");
   const auto now = Clock::now();
+  const bool receiving =
+      std::any_of(workers_.begin(), workers_.end(),
+                  [](const auto& entry) { return entry.second->receiving; });
   std::optional<size_t> best;
   for (size_t i = 0; i < sources_.size(); ++i) {
     const auto& source = sources_[i];
-    if (source.dead || source.active >= perHost || now < source.readyAt) {
+    // Past its signed lifetime a link is not asked again while transfers run:
+    // the request would be refused, and the range split off for it would be
+    // lost to the running connection that held it (rayburst#850). With
+    // nothing running, one request learns whether it still answers.
+    if (source.dead || source.expired || source.active >= perHost ||
+        now < source.readyAt || (receiving && linkExpired(source))) {
       continue;
     }
     if (source.refreshing &&
@@ -786,6 +797,15 @@ void HttpTask::launch()
     }
     ++nextWorkerId_;
     startWorker(id, slot, *source, range->first, range->second, avoid);
+  }
+  // The running connections finished, and what is left can only come from
+  // links that expired.
+  if (workers_.empty() && !planner_.complete() &&
+      std::any_of(sources_.begin(), sources_.end(),
+                  [](const Source& s) { return s.expired; }) &&
+      std::all_of(sources_.begin(), sources_.end(),
+                  [](const Source& s) { return s.dead || s.expired; })) {
+    failExpired();
   }
 }
 
@@ -1563,10 +1583,28 @@ void HttpTask::failedResponse(Worker& worker, int code)
     receiving += other->receiving ? 1 : 0;
   }
   if (code == CURLE_HTTP_RETURNED_ERROR) {
+    // A pre-signed link past its lifetime refuses every new request, while
+    // transfers it already accepted run on. Those are kept to finish their
+    // ranges; asking again or retrying cannot succeed (rayburst#850).
+    if (status == 403 && linkExpired(source)) {
+      if (!source.expired) {
+        source.expired = true;
+        log::info("{}: {} expired at {}; {} running connection(s) continue",
+                  gidText(gid()), uri::redact(source.uri), expiryText(source),
+                  receiving);
+      }
+      if (receiving == 0) {
+        failExpired();
+      }
+      return;
+    }
     // A 403 to one more connection while this download's others deliver is
     // the server capping connections per client, as pixeldrain does
     // (rayburst#767), not its answer for the file.
     const bool capped = status == 403 && receiving > 0;
+    if (capped) {
+      source.refusesMore = true;
+    }
     if (status == 429 || status == 503 || capped) {
       auto& hosts = engine().http().hosts();
       auto wait =
@@ -2084,6 +2122,33 @@ int HttpTask::configuredConnections() const
                options().integer("max-connection-per-server")));
 }
 
+bool HttpTask::linkExpired(const Source& source) const
+{
+  return source.signedUntil &&
+         std::chrono::system_clock::now() >= *source.signedUntil;
+}
+
+std::string HttpTask::expiryText(const Source& source) const
+{
+  return source.signedUntil
+             ? fmt::format("{:%Y-%m-%d %H:%M:%S} UTC",
+                           std::chrono::floor<std::chrono::seconds>(
+                               *source.signedUntil))
+             : std::string("an unknown time");
+}
+
+void HttpTask::failExpired()
+{
+  const auto found =
+      std::find_if(sources_.begin(), sources_.end(),
+                   [](const Source& source) { return source.expired; });
+  abort(ErrorCode::HttpProtocol,
+        fmt::format("The download link expired at {}; add a new link to "
+                    "continue from the downloaded data",
+                    found != sources_.end() ? expiryText(*found)
+                                            : std::string("its signed time")));
+}
+
 void HttpTask::recycleSlow(Clock::time_point now, int64_t tickBytes)
 {
   const auto rate = static_cast<double>(tickBytes) / tickSeconds;
@@ -2151,6 +2216,13 @@ void HttpTask::recycleSlow(Clock::time_point now, int64_t tickBytes)
     }
   }
   if (!slowest) {
+    return;
+  }
+  // A source that refuses more connections, or whose signed link has
+  // expired, would refuse the replacement: the slow connection is all there is.
+  if (const auto& source = sources_[slowest->source];
+      source.refusesMore || source.expired || linkExpired(source)) {
+    slowest->slowTicks = 0;
     return;
   }
   log::info("{}: connection {} slowed to {} B/s; replacing it", gidText(gid()),
@@ -2317,7 +2389,9 @@ bool HttpTask::changeUris(int fileIndex, const std::vector<std::string>& remove,
   for (const auto& uri : add) {
     const auto parts = uri::parse(uri);
     sources_.insert(sources_.begin() + at++,
-                    Source{.uri = uri, .host = parts ? parts->host : ""});
+                    Source{.uri = uri,
+                           .host = parts ? parts->host : "",
+                           .signedUntil = uri::signedUntil(uri)});
   }
   if (state() == TaskState::Active) {
     launch();

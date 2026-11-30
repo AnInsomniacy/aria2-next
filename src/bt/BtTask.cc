@@ -751,6 +751,8 @@ std::vector<TaskFile> BtTask::files() const
                                          : layout.file_path(index))));
     file.length = layout.file_size(index);
     file.selected = wanted.empty() || wanted[i] != lt::dont_download;
+    file.priority =
+        priorityName(i < wanted.size() ? wanted[i] : lt::default_priority);
     file.completed = i < fileProgress_.size()
                          ? fileProgress_[i]
                          : (finished_ && file.selected ? file.length : 0);

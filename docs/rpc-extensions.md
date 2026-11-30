@@ -41,6 +41,10 @@ See [media downloads](media-downloads.md) for phases, tracks and errors.
 `pause-metadata` waits for `select-file`, `ready` once a selection is set but
 the task is still paused, and `none` otherwise.
 
+Each entry of a BitTorrent task's `files` also carries `priority`: `off`,
+`normal`, `high` or `top`, the effective `select-file` and `bt-file-priority`
+value for that file. Other task kinds omit it.
+
 ## Methods
 
 ### Downloads

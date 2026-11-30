@@ -3,9 +3,21 @@
 #include "media/MediaInput.h"
 #include "media/MediaRequestContext.h"
 #include "media/MediaTask.h"
+#include "media/MuxInput.h"
 #include "options/Options.h"
 
 #include <doctest/doctest.h>
+
+extern "C" {
+#include <libavcodec/codec_par.h>
+#include <libavcodec/defs.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/mem.h>
+}
+
+#include <cstring>
+#include <memory>
+#include <vector>
 
 using namespace aria2;
 
@@ -65,4 +77,70 @@ TEST_CASE("captured input plans are validated")
       media::parseInputPlan(
           R"({"manifests":[],"tracks":[{"id":"v","type":"image","urls":["https://a"]}],"keys":[]})"),
       media::Failure);
+}
+
+namespace {
+using Parameters =
+    std::unique_ptr<AVCodecParameters, void (*)(AVCodecParameters*)>;
+
+Parameters codec(AVMediaType type, AVCodecID id, std::vector<uint8_t> extradata)
+{
+  Parameters p(avcodec_parameters_alloc(),
+               [](AVCodecParameters* q) { avcodec_parameters_free(&q); });
+  p->codec_type = type;
+  p->codec_id = id;
+  if (!extradata.empty()) {
+    p->extradata = static_cast<uint8_t*>(
+        av_mallocz(extradata.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+    std::memcpy(p->extradata, extradata.data(), extradata.size());
+    p->extradata_size = static_cast<int>(extradata.size());
+  }
+  return p;
+}
+} // namespace
+
+TEST_CASE("periods continue a track across parameter-set changes")
+{
+  using media::muxing::continuesCodec;
+  auto main =
+      codec(AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_H264, {0, 0, 0, 1, 0x67, 1});
+  main->width = 1920;
+  main->height = 1080;
+  auto ad = codec(AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_H264, {0, 0, 0, 1, 0x67, 2});
+  ad->width = 1280;
+  ad->height = 720;
+  // Annex B (MPEG-TS) carries its parameter sets in-band.
+  CHECK(continuesCodec(main.get(), ad.get()));
+  // avcC keeps them out of band: changed sets cannot follow.
+  auto boxed = codec(AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_H264, {1, 0x64, 0, 0x28});
+  auto reboxed =
+      codec(AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_H264, {1, 0x4d, 0, 0x1f});
+  CHECK_FALSE(continuesCodec(boxed.get(), reboxed.get()));
+  CHECK(continuesCodec(boxed.get(), boxed.get()));
+  // An output written as avcC (Matroska rewrites it) still takes Annex B.
+  CHECK(continuesCodec(boxed.get(), ad.get()));
+  // Another codec never continues the track.
+  auto hevc = codec(AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_HEVC, {});
+  CHECK_FALSE(continuesCodec(main.get(), hevc.get()));
+
+  auto aac = codec(AVMEDIA_TYPE_AUDIO, AV_CODEC_ID_AAC, {0x12, 0x10});
+  aac->sample_rate = 44100;
+  av_channel_layout_default(&aac->ch_layout, 2);
+  auto other =
+      codec(AVMEDIA_TYPE_AUDIO, AV_CODEC_ID_AAC, {0x12, 0x10, 0x56, 0xe5});
+  other->sample_rate = 44100;
+  av_channel_layout_default(&other->ch_layout, 2);
+  CHECK(continuesCodec(aac.get(), other.get()));
+  other->sample_rate = 48000;
+  CHECK_FALSE(continuesCodec(aac.get(), other.get()));
+  // HE-AAC (object type 5) after AAC-LC (2) changes the decoder.
+  auto he = codec(AVMEDIA_TYPE_AUDIO, AV_CODEC_ID_AAC, {0x2a, 0x10});
+  he->sample_rate = 44100;
+  av_channel_layout_default(&he->ch_layout, 2);
+  CHECK_FALSE(continuesCodec(aac.get(), he.get()));
+  // ADTS from MPEG-TS has no AudioSpecificConfig to compare.
+  auto adts = codec(AVMEDIA_TYPE_AUDIO, AV_CODEC_ID_AAC, {});
+  adts->sample_rate = 44100;
+  av_channel_layout_default(&adts->ch_layout, 2);
+  CHECK(continuesCodec(aac.get(), adts.get()));
 }

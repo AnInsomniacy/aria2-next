@@ -1,10 +1,12 @@
 /* Copyright (C) 2026 aria2-next contributors. GPL-2.0-or-later. */
 #include "app/Console.h"
 #include "app/Hooks.h"
+#include "app/ShowFiles.h"
 #include "base/Error.h"
 #include "base/Log.h"
 #include "base/Path.h"
 #include "base/Process.h"
+#include "disk/File.h"
 #include "core/Engine.h"
 #include "core/Factory.h"
 #include "core/Version.h"
@@ -175,6 +177,41 @@ void addInput(Engine& engine, const CommandLine& line)
   }
 }
 
+// --show-files: list the .torrent and Metalink documents given by -T, -M or
+// as local paths among the URIs, then exit without downloading.
+int showFiles(const Options& global, const CommandLine& line)
+{
+  std::vector<std::string> paths;
+  for (const auto* name : {"torrent-file", "metalink-file"}) {
+    if (!global.blank(name)) {
+      paths.push_back(global.get(name));
+    }
+  }
+  for (const auto& uri : line.uris) {
+    if (fileExists(uri)) {
+      paths.push_back(uri);
+    }
+  }
+  if (paths.empty()) {
+    fail(ErrorCode::Option, "--show-files needs a .torrent or Metalink file");
+  }
+  int status = 0;
+  for (const auto& path : paths) {
+    try {
+      const auto content = readFile(path);
+      if (!content) {
+        fail(ErrorCode::FileOpen, "Cannot read {}", path);
+      }
+      std::fputs(aria2::showFiles(path, *content).c_str(), stdout);
+    }
+    catch (const Error& error) {
+      std::fprintf(stderr, "%s\n", error.what());
+      status = static_cast<int>(error.code());
+    }
+  }
+  return status;
+}
+
 int run(const std::vector<std::string>& args)
 {
   const auto line = parseCommandLine(args);
@@ -190,6 +227,9 @@ int run(const std::vector<std::string>& args)
     return 0;
   }
   auto global = globalOptions(line);
+  if (global->flag("show-files")) {
+    return showFiles(*global, line);
+  }
   if (global->flag("daemon") && !daemonize()) {
     fail(ErrorCode::Unknown, "Cannot run as a daemon");
   }

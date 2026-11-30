@@ -11,6 +11,7 @@ extern "C" {
 
 #include "media/MuxOutput.h"
 #include "media/Control.h"
+#include "media/MediaError.h"
 #include "media/MuxInput.h"
 #include <map>
 #include <memory>
@@ -99,9 +100,11 @@ void remux(Output& out, std::vector<std::unique_ptr<Input>>& inputs,
       else {
         const auto a = stream->codecpar;
         const auto b = source->codecpar;
-        if (!sameCodec(a, b))
-          throw std::runtime_error(
-              "Media codec parameters changed between periods");
+        if (!continuesCodec(a, b))
+          throw Failure(FailureCode::UnsupportedSource,
+                        "The stream switches to another codec or audio format "
+                        "between periods; it cannot be joined without "
+                        "re-encoding");
       }
     }
   }

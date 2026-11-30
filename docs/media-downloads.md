@@ -56,8 +56,13 @@ packets, including fragments that extend past the advertised presentation.
 Track types use GPAC's codec registry rather than relying on a container MIME
 type. Explicit track or language requests fail when unavailable. DASH
 presentation offsets, HLS subtitle timestamp maps, initialization changes,
-and discontinuity boundaries are preserved during remuxing. Codec or track
-layout changes that cannot be combined without transcoding fail explicitly.
+and discontinuity boundaries are preserved during remuxing. A period that only
+changes its parameter sets, such as an inserted segment encoded separately,
+continues the track: H.264 and HEVC carried in Annex B (MPEG-TS) may change
+parameter sets and resolution, and audio may change its configuration while
+keeping its codec, sample rate and channel count. Codec or track layout changes
+that cannot be combined without transcoding fail explicitly, with error code 1
+and `media.errorCode` `unsupported_source`.
 WebVTT text segments and ISO WebVTT (`wvtt`) tracks can be retained in Matroska.
 GPAC parses boxed cues, including simultaneous cues and their identifiers and
 settings; FFmpeg preserves their sample timing. Unsupported subtitle inputs fail

@@ -31,6 +31,8 @@ std::string magnetLink(const lt::add_torrent_params& params);
 // "1-5,8" as 1-based file indexes. Error(Option) for malformed text or
 // indexes outside 1..fileCount.
 std::vector<int> parseSelection(std::string_view text, int fileCount);
+// The bt-file-priority name of a libtorrent priority: off, normal, high or top.
+std::string priorityName(lt::download_priority_t priority);
 // select-file chooses files; bt-file-priority (INDEX=off|normal|high|top)
 // refines them.
 std::vector<lt::download_priority_t> filePriorities(const Options& options,

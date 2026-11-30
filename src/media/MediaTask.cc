@@ -55,10 +55,20 @@ std::string mediaName(const Options& options, const std::string& uri)
   return toUtf8(path);
 }
 
+// Content the engine cannot save is no network failure; frontends then show
+// the message instead of "network problem" (rayburst#851).
 ErrorCode errorCodeFor(FailureCode code)
 {
-  return code == FailureCode::AuthenticationRequired ? ErrorCode::HttpAuth
-                                                     : ErrorCode::Network;
+  switch (code) {
+  case FailureCode::AuthenticationRequired:
+    return ErrorCode::HttpAuth;
+  case FailureCode::UnsupportedSource:
+  case FailureCode::ProtectedMedia:
+  case FailureCode::UnsupportedSelection:
+    return ErrorCode::Unknown;
+  default:
+    return ErrorCode::Network;
+  }
 }
 
 } // namespace

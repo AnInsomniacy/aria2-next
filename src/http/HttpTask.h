@@ -8,6 +8,7 @@
 #include <boost/asio/steady_timer.hpp>
 
 #include <array>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
@@ -71,6 +72,13 @@ private:
     int failures = 0;            // consecutive, reset by a valid response
     Clock::time_point readyAt{}; // backing off until
     bool dead = false;
+    // A pre-signed URI accepts requests until this time (uri::signedUntil);
+    // once one is refused after it, no new request is sent (rayburst#850).
+    std::optional<std::chrono::system_clock::time_point> signedUntil;
+    bool expired = false;
+    // Refused one more connection while others delivered: a replacement for
+    // a running connection would be refused too.
+    bool refusesMore = false;
     // Dual-stack hosts: connections are spread over IPv4 and IPv6 until one
     // proves slower or unusable (a broken route, or a destination that only
     // authorizes one family). Index 0 is IPv4, 1 is IPv6.
@@ -173,6 +181,12 @@ private:
   // Cancels connections beyond the allowance; their ranges return to others.
   void shedConnections();
   void recycleSlow(Clock::time_point now, int64_t tickBytes);
+  // Pre-signed links (rayburst#850): past their lifetime, after a refusal.
+  bool linkExpired(const Source& source) const;
+  std::string expiryText(const Source& source) const;
+  // Nothing runs and the expired link accepts no request: fail with a message
+  // that asks for a new link.
+  void failExpired();
   void tick();
   void scheduleTick();
   void quiesce();

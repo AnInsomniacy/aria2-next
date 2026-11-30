@@ -79,14 +79,18 @@ json::array fileArray(const std::vector<TaskFile>& files)
       uris.push_back(json::object{{"uri", uri.uri},
                                   {"status", uri.used ? "used" : "waiting"}});
     }
-    result.push_back(json::object{
+    json::object entry{
         {"index", std::to_string(file.index)},
         {"path", file.path},
         {"length", std::to_string(file.length)},
         {"completedLength", std::to_string(file.completed)},
         {"selected", file.selected ? "true" : "false"},
         {"uris", std::move(uris)},
-    });
+    };
+    if (!file.priority.empty()) {
+      entry["priority"] = file.priority;
+    }
+    result.push_back(std::move(entry));
   }
   return result;
 }

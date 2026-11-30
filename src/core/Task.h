@@ -35,6 +35,8 @@ struct TaskFile {
   int64_t length = 0;
   int64_t completed = 0;
   bool selected = true;
+  // BitTorrent file priority: off, normal, high or top; empty elsewhere.
+  std::string priority;
   std::vector<UriState> uris;
 };
 

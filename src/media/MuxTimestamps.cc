@@ -64,15 +64,59 @@ int64_t subtitleOffset(const std::string& path)
   }
   return 0;
 }
-bool sameCodec(const AVCodecParameters* a, const AVCodecParameters* b)
+namespace {
+bool sameExtradata(const AVCodecParameters* a, const AVCodecParameters* b)
 {
-  return a->codec_type == b->codec_type && a->codec_id == b->codec_id &&
-         a->width == b->width && a->height == b->height &&
-         a->sample_rate == b->sample_rate &&
-         !av_channel_layout_compare(&a->ch_layout, &b->ch_layout) &&
-         a->extradata_size == b->extradata_size &&
+  return a->extradata_size == b->extradata_size &&
          (!a->extradata_size ||
           !std::memcmp(a->extradata, b->extradata, a->extradata_size));
+}
+
+// Annex B extradata (or none) means the parameter sets travel in the
+// stream; avcC/hvcC records keep them out of band.
+bool inBandParameters(const AVCodecParameters* p)
+{
+  const auto* data = p->extradata;
+  const auto size = p->extradata_size;
+  return !size ||
+         (size >= 3 && data[0] == 0 && data[1] == 0 &&
+          (data[2] == 1 || (size >= 4 && data[2] == 0 && data[3] == 1)));
+}
+
+// The AAC audio object type, the leading five bits of AudioSpecificConfig.
+// ADTS (MPEG-TS) carries it in every frame header instead, with no
+// extradata; the output stream gets one when its header is written.
+int aacObjectType(const AVCodecParameters* p) { return p->extradata[0] >> 3; }
+} // namespace
+
+bool continuesCodec(const AVCodecParameters* first,
+                    const AVCodecParameters* next)
+{
+  if (first->codec_type != next->codec_type ||
+      first->codec_id != next->codec_id)
+    return false;
+  if (sameExtradata(first, next) && first->width == next->width &&
+      first->height == next->height &&
+      first->sample_rate == next->sample_rate &&
+      !av_channel_layout_compare(&first->ch_layout, &next->ch_layout))
+    return true;
+  switch (first->codec_type) {
+  case AVMEDIA_TYPE_VIDEO:
+    // Only the next period's form matters: its samples must bring their own
+    // parameter sets. The first may already be an avcC/hvcC record, which
+    // muxers such as Matroska write in place of Annex B.
+    return (first->codec_id == AV_CODEC_ID_H264 ||
+            first->codec_id == AV_CODEC_ID_HEVC) &&
+           inBandParameters(next);
+  case AVMEDIA_TYPE_AUDIO:
+    return first->sample_rate == next->sample_rate &&
+           first->ch_layout.nb_channels == next->ch_layout.nb_channels &&
+           (first->codec_id != AV_CODEC_ID_AAC || !first->extradata_size ||
+            !next->extradata_size ||
+            aacObjectType(first) == aacObjectType(next));
+  default:
+    return false;
+  }
 }
 // Packed audio segments start with an ID3v2 tag whose PRIV frame carries
 // the MPEG-2 transport timestamp of the first sample. FFmpeg exposes it only

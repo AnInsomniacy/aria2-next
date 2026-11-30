@@ -16,6 +16,7 @@ extern "C" {
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include "media/MediaError.h"
 #include "media/MuxInput.h"
 #include <gpac/webvtt.h>
 #include <algorithm>
@@ -70,9 +71,10 @@ bool Input::openRun()
     for (unsigned i = 0; i < context->nb_streams; ++i) {
       const auto a = parameters[i];
       const auto b = context->streams[i]->codecpar;
-      if (!sameCodec(a, b))
-        throw std::runtime_error("Media codec parameters changed; lossless "
-                                 "concatenation is unavailable");
+      if (!continuesCodec(a, b))
+        throw Failure(FailureCode::UnsupportedSource,
+                      "The stream switches to another codec or audio format; "
+                      "it cannot be joined without re-encoding");
     }
   }
   else {

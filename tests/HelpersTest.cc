@@ -7,6 +7,7 @@
 #include "http/SegmentPlanner.h"
 
 #include <doctest/doctest.h>
+#include <chrono>
 
 #include <fstream>
 
@@ -59,6 +60,31 @@ TEST_CASE("file names from URLs")
         "report final.pdf");
   CHECK(uri::fileName("http://host/a%2F..%2Fb") == "a_.._b");
   CHECK(uri::fileName("http://host/").empty());
+}
+
+TEST_CASE("pre-signed URLs tell when they expire")
+{
+  using namespace std::chrono;
+  const auto at = [](int y, unsigned m, unsigned d, int h, int min, int sec) {
+    return sys_days(year(y) / month(m) / day(d)) + hours(h) + minutes(min) +
+           seconds(sec);
+  };
+  // rayburst#850: an itch.io mirror on Cloudflare R2, signed for 60 s.
+  CHECK(
+      uri::signedUntil("https://b.r2.cloudflarestorage.com/build/1/a?"
+                       "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date="
+                       "20261125T122948Z&X-Amz-Expires=60&X-Amz-Signature=f") ==
+      at(2026, 11, 25, 12, 30, 48));
+  CHECK(uri::signedUntil("https://storage.googleapis.com/b/o?x-goog-date="
+                         "20261125T000000Z&x-goog-expires=3600") ==
+        at(2026, 11, 25, 1, 0, 0));
+  CHECK(uri::signedUntil("https://d.cloudfront.net/f?Expires=1795600000&"
+                         "Signature=s&Key-Pair-Id=k") ==
+        system_clock::time_point(seconds(1795600000)));
+  CHECK_FALSE(uri::signedUntil("https://host/f?Expires=never"));
+  CHECK_FALSE(
+      uri::signedUntil("https://host/f?X-Amz-Date=2026&X-Amz-Expires=60"));
+  CHECK_FALSE(uri::signedUntil("https://host/file.iso"));
 }
 
 TEST_CASE("Thunder links carry the URI they wrap")

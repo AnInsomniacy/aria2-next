@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 aria2-next contributors. GPL-2.0-or-later. */
 #pragma once
 
+#include <chrono>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -30,6 +31,13 @@ std::string redact(std::string_view url);
 // The decoded file name a URL suggests: a `filename=` query parameter, else the
 // last path segment. Empty when nothing usable exists.
 std::string fileName(std::string_view url);
+
+// When a pre-signed URL stops being accepted: AWS SigV4 and S3-compatible
+// stores (X-Amz-Date + X-Amz-Expires), Google Cloud Storage V4 (X-Goog-Date +
+// X-Goog-Expires) and epoch `Expires` (CloudFront, GCS V2). Requests after it
+// are refused, typically with 403; requests already running continue.
+std::optional<std::chrono::system_clock::time_point>
+signedUntil(std::string_view url);
 
 // Thunder links (thunder://) carry a URI as Base64 of "AA" + URI + "ZZ".
 bool isThunder(std::string_view link);

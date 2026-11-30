@@ -54,6 +54,17 @@ lt::download_priority_t priorityNamed(std::string_view name)
 
 } // namespace
 
+std::string priorityName(lt::download_priority_t priority)
+{
+  if (priority == lt::dont_download) {
+    return "off";
+  }
+  if (priority == lt::top_priority) {
+    return "top";
+  }
+  return priority > lt::default_priority ? "high" : "normal";
+}
+
 bool isMagnet(std::string_view uri) { return text::istartsWith(uri, "magnet:"); }
 
 bool looksLikeTorrent(std::string_view data)

@@ -107,6 +107,93 @@ std::string fileName(std::string_view text)
   return safeFileName(text::isUtf8(decoded) ? decoded : segment);
 }
 
+namespace {
+// "20261125T122948Z", the basic ISO 8601 form SigV4 uses.
+std::optional<std::chrono::system_clock::time_point>
+basicTimestamp(std::string_view text)
+{
+  if (text.size() != 16 || text[8] != 'T' || text[15] != 'Z') {
+    return std::nullopt;
+  }
+  const auto field = [text](size_t at, size_t length) {
+    return text::toInt(text.substr(at, length));
+  };
+  const auto year = field(0, 4), month = field(4, 2), day = field(6, 2);
+  const auto hour = field(9, 2), minute = field(11, 2), second = field(13, 2);
+  if (!year || !month || !day || !hour || !minute || !second) {
+    return std::nullopt;
+  }
+  const std::chrono::year_month_day date{
+      std::chrono::year(static_cast<int>(*year)),
+      std::chrono::month(static_cast<unsigned>(*month)),
+      std::chrono::day(static_cast<unsigned>(*day))};
+  if (!date.ok() || *hour > 23 || *minute > 59 || *second > 60) {
+    return std::nullopt;
+  }
+  return std::chrono::sys_days(date) + std::chrono::hours(*hour) +
+         std::chrono::minutes(*minute) + std::chrono::seconds(*second);
+}
+} // namespace
+
+std::optional<std::chrono::system_clock::time_point>
+signedUntil(std::string_view url)
+{
+  const auto parts = parse(url);
+  if (!parts || parts->query.empty()) {
+    return std::nullopt;
+  }
+  std::optional<std::string> amzDate, amzExpires, googDate, googExpires,
+      expires;
+  for (const auto& entry : text::split(parts->query, '&')) {
+    const auto equals = entry.find('=');
+    if (equals == std::string::npos) {
+      continue;
+    }
+    const auto name = text::percentDecode(entry.substr(0, equals));
+    auto value = text::percentDecode(entry.substr(equals + 1));
+    if (text::iequals(name, "X-Amz-Date")) {
+      amzDate = std::move(value);
+    }
+    else if (text::iequals(name, "X-Amz-Expires")) {
+      amzExpires = std::move(value);
+    }
+    else if (text::iequals(name, "X-Goog-Date")) {
+      googDate = std::move(value);
+    }
+    else if (text::iequals(name, "X-Goog-Expires")) {
+      googExpires = std::move(value);
+    }
+    else if (name == "Expires") {
+      expires = std::move(value);
+    }
+  }
+  const auto relative = [](const std::optional<std::string>& date,
+                           const std::optional<std::string>& seconds)
+      -> std::optional<std::chrono::system_clock::time_point> {
+    if (!date || !seconds) {
+      return std::nullopt;
+    }
+    const auto start = basicTimestamp(*date);
+    const auto lifetime = text::toInt(*seconds);
+    if (!start || !lifetime) {
+      return std::nullopt;
+    }
+    return *start + std::chrono::seconds(*lifetime);
+  };
+  if (auto until = relative(amzDate, amzExpires)) {
+    return until;
+  }
+  if (auto until = relative(googDate, googExpires)) {
+    return until;
+  }
+  // Epoch seconds; other uses of an `Expires` parameter are not timestamps.
+  if (const auto epoch = expires ? text::toInt(*expires) : std::nullopt;
+      epoch && *epoch > 1'000'000'000) {
+    return std::chrono::system_clock::time_point(std::chrono::seconds(*epoch));
+  }
+  return std::nullopt;
+}
+
 bool isThunder(std::string_view link)
 {
   return text::istartsWith(text::trim(link), "thunder://");
