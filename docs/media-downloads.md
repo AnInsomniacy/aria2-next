@@ -163,9 +163,15 @@ To choose tracks, add with `media-pause-after-probe=true`, inspect `media.tracks
 then use `changeOption` to set the selection and `media-pause-after-probe=false`
 before `unpause`. Task options affecting selection or output change while paused.
 
-`aria2.finishMedia(gid)` ends an active or paused live recording and finalizes
-its completed media. Pause retains the task; remove cancels it and discards its
-recovery state. Finishing and deleting are separate operations.
+`aria2.finishMedia(gid)` ends an active, paused or failed live recording and
+finalizes its completed media. A failed recording is requeued and publishes its
+retained segments without contacting the source. Pause retains the task; remove
+cancels it and discards its recovery state. Finishing and deleting are separate
+operations.
+
+A live source that stops updating its playlist without an end marker, or sends no
+new segment for 5 minutes, ends the recording with what it captured, as ffmpeg and
+streamlink do. A recording that captured nothing fails instead.
 
 `aria2.retryMedia(gid[, options])` requeues a failed media task with the same GID and
 retained native recovery data. It does not delete the stopped result until queue

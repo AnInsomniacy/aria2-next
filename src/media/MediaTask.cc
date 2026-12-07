@@ -316,9 +316,14 @@ void MediaTask::stop(bool, std::function<void()> done)
 bool MediaTask::finishRecording()
 {
   if (!snapshot_.live || snapshot_.state == "complete" ||
-      state() == TaskState::Complete || state() == TaskState::Removed ||
-      state() == TaskState::Error) {
+      state() == TaskState::Complete || state() == TaskState::Removed) {
     return false;
+  }
+  // A failed recording keeps its segments: the restarted task publishes them
+  // without contacting the source (#874).
+  if (state() == TaskState::Error) {
+    finishRequested_ = true;
+    return true;
   }
   if (control_) {
     control_->requestFinish();

@@ -36,11 +36,16 @@ void registerMediaMethods(Dispatcher& d, Engine& e)
     if (found->state() == TaskState::Paused) {
       e.unpause(found);
     }
+    else if (found->state() == TaskState::Error) {
+      e.requeue(found);
+    }
     return json::string(gidOf(*found));
   });
   d.add("aria2.retryMedia", [&e](json::array& p) -> json::value {
     auto found = mediaTask(e, p);
-    if (found->state() != TaskState::Error || !found->failedMedia()) {
+    // A task can fail before its media layer records why, such as when it
+    // restarts from a paused snapshot; it is retried all the same.
+    if (found->state() != TaskState::Error) {
       invalid("Only failed media tasks can be retried");
     }
     for (const auto& [name, value] : optionPairs(p, 1)) {

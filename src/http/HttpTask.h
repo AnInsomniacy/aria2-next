@@ -155,6 +155,8 @@ private:
   std::optional<std::string> storedSuffix(const std::string& path) const;
   // With --continue, takes over the record of the unfinished file an earlier
   // task left at `path`, when that file is still there.
+  bool holds(const TransferRecord& record) const;
+  bool trusted(const TransferRecord& record) const;
   std::optional<TransferRecord> claimRecord(const std::string& path);
   // This task's record, or the one it claims as a retry naming the file.
   std::optional<TransferRecord> storedRecord();
@@ -224,6 +226,7 @@ private:
   std::vector<uint64_t> pieceSources_;
   int repairs_ = 0;
   Phase phase_ = Phase::Idle;
+  bool succeeded_ = false;
   ErrorCode lastError_ = ErrorCode::Network;
   std::string lastMessage_;
   size_t pendingWrites_ = 0;

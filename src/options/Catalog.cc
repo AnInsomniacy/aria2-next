@@ -76,6 +76,7 @@ constexpr std::array catalog{
   OptionSpec{"ssh-host-key-sha256", 0, Text, "", TG, "http", "Expected base64 SHA-256 fingerprint of the SFTP host key."},
   OptionSpec{"remote-time", 'R', Flag, "false", TG, "http", "Apply the server's Last-Modified time to the file."},
   OptionSpec{"checksum", 0, Text, "", Task, "http", "Expected checksum TYPE=DIGEST (sha-1, sha-224, sha-256, sha-384, sha-512, md5)."},
+  OptionSpec{"expected-length", 0, Integer, "0", Task, "http", "Length the caller verified, in bytes (0: none). A source that sends another length is not used; the task fails when none sends it.", 0, INT64_MAX},
   OptionSpec{"max-file-not-found", 0, Integer, "0", TG, "http", "Fail after this many 404 responses (0: use --max-tries).", 0, INT32_MAX},
   OptionSpec{"filename-hint", 0, Text, "", Task, "http", "Name suggested by the caller."},
   OptionSpec{"filename-hint-source", 0, Choice, "suggested", Task, "http", "Origin of --filename-hint; browser names win over Content-Disposition.", 0, 0, "browser|title|suggested"},

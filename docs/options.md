@@ -77,6 +77,7 @@ configuration file, where no shell expands it.
 | `--ssh-host-key-sha256` | VALUE |  | Expected base64 SHA-256 fingerprint of the SFTP host key. |
 | `-R`, `--remote-time` | flag | `false` | Apply the server's Last-Modified time to the file. |
 | `--checksum` | VALUE |  | Expected checksum TYPE=DIGEST (sha-1, sha-224, sha-256, sha-384, sha-512, md5). |
+| `--expected-length` | VALUE | `0` | Length the caller verified, in bytes (0: none). A source that sends another length is not used; the task fails when none sends it. |
 | `--max-file-not-found` | VALUE | `0` | Fail after this many 404 responses (0: use --max-tries). |
 | `--filename-hint` | VALUE |  | Name suggested by the caller. |
 | `--filename-hint-source` | `browser` \| `title` \| `suggested` | `suggested` | Origin of --filename-hint; browser names win over Content-Disposition. |

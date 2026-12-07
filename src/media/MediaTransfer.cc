@@ -12,6 +12,7 @@
 #include "media/MediaJob.h"
 #include "media/MediaFiles.h"
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 
 namespace aria2::media {
@@ -128,6 +129,17 @@ void MediaJob::run()
     throw Failure(failureKind,
                   failure.empty() ? gf_error_to_string(result) : failure);
   resumeLive();
+  // A live source that stops updating, or answers its playlist with errors
+  // for minutes, has ended for the viewer; like ffmpeg and streamlink, the
+  // recording ends with what it captured instead of failing (#874).
+  constexpr auto liveIdleLimit = std::chrono::minutes(5);
+  auto lastAdvance = std::chrono::steady_clock::now();
+  const auto endLive = [&](const char* why) {
+    if (snapshot().completedDuration <= 0)
+      throw std::runtime_error(why);
+    log::notice("media: {}; the recording ends here", why);
+    control->requestFinish();
+  };
   while (!control->cancel && !control->finish && !completed && !awaiting) {
     result = gf_dash_process(dash);
     if (awaiting)
@@ -150,21 +162,30 @@ void MediaJob::run()
       allDone &= segment == SegmentResult::Complete;
       advanced |= segment == SegmentResult::Advanced;
     }
-    if (advanced)
+    if (advanced) {
       progress();
+      lastAdvance = std::chrono::steady_clock::now();
+    }
     const auto limit = option->integer("media-record-time");
     if (limit > 0 && snapshot().live &&
         snapshot().completedDuration >= limit * 1000)
       control->requestFinish();
     if (allDone) {
       if (gf_dash_in_last_period(dash, GF_TRUE) &&
-          gf_dash_is_dynamic_mpd(dash) && !control->finish)
-        throw std::runtime_error("Live source stopped updating without "
-                                 "signaling the end of the recording");
+          gf_dash_is_dynamic_mpd(dash) && !control->finish) {
+        endLive("Live source stopped updating without signaling the end of "
+                "the recording");
+        break;
+      }
       if (gf_dash_in_last_period(dash, GF_TRUE))
         completed = true;
       else
         gf_dash_request_period_switch(dash);
+    }
+    if (live && !advanced && !completed &&
+        std::chrono::steady_clock::now() - lastAdvance > liveIdleLimit) {
+      endLive("Live source sent no new segment for 5 minutes");
+      break;
     }
     if (!advanced && !completed)
       waitForNext();

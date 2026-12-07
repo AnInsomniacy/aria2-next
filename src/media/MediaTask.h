@@ -43,7 +43,6 @@ public:
   // Ends a live recording after its current segment. A paused recording
   // finishes when it is next started. False when the task is not live.
   bool finishRecording();
-  bool failedMedia() const { return snapshot_.state == "error"; }
 
 private:
   void restore();

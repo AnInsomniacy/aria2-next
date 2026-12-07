@@ -190,7 +190,10 @@ ExternalProject_Add(openssl_project
       no-autoload-config
       --prefix=/
       --openssldir=/etc/ssl
-      --libdir=lib
+      # Absolute: prefix / and a relative libdir make //lib, which MSYS2's
+      # Perl reads as a network path, so the installed OpenSSLConfig.cmake
+      # pointed two directories above the prefix.
+      --libdir=/lib
   BUILD_COMMAND
     ${ARIA2_MAKE_EXECUTABLE} -j${ARIA2_BUILD_JOBS}
   INSTALL_COMMAND

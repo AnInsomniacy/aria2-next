@@ -152,7 +152,8 @@ under a mutex that the task polls.
 3. With `media-pause-after-probe` the task pauses with
    `media.state=awaiting-selection` once tracks are known; a client chooses
    tracks with `changeOption` and unpauses it.
-4. `aria2.finishMedia` ends a live recording after its current segment;
+4. `aria2.finishMedia` ends a live recording after its current segment, or
+   publishes the segments of a failed one;
    `aria2.retryMedia` requeues a failed task, keeping its segments.
 
 ## ED2K

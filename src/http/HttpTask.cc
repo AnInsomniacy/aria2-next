@@ -435,6 +435,7 @@ void HttpTask::reset()
   workers_.clear();
   planner_.reset();
   persisted_.clear();
+  succeeded_ = false;
   std::fill(pieceSources_.begin(), pieceSources_.end(), 0);
   output_.reset();
   held_.clear();
@@ -459,6 +460,13 @@ void HttpTask::start()
 {
   reset();
   phase_ = Phase::Probing;
+  // A client that verified the download states its length, like a Metalink:
+  // a source that now answers with another body, such as a page instead of
+  // the file, is not saved under the file's name (rayburst#871).
+  if (const auto expected = options().integer("expected-length");
+      expected > 0 && pieces_.hashes.empty()) {
+    declared_ = expected;
+  }
   limit_.setRate(options().integer("max-download-limit"));
   scheduleTick();
 
@@ -994,7 +1002,9 @@ void HttpTask::accept(Worker& worker)
     if (!dropMirror(worker,
                     fmt::format("{} bytes instead of {}", total, declared_))) {
       abort(ErrorCode::HttpProtocol,
-            fmt::format("No mirror has the stated length {}", declared_));
+            fmt::format("The server sends {} bytes instead of the {} stated "
+                        "for this download",
+                        total, declared_));
     }
     return;
   }
@@ -1261,10 +1271,51 @@ std::optional<std::string> HttpTask::storedSuffix(const std::string& path) const
   return std::nullopt;
 }
 
+// A record stands for the unfinished bytes of one file on disk. One that covers
+// its whole file belongs to a finished download (releases up to 3.1.3 saved
+// it again on completion, #97), and one that claims more bytes than the file
+// holds outlived a truncated or replaced file: continuing either would publish
+// the file without downloading it, padded with zeros where bytes are missing.
+// The bytes a record lists are still in its file: a truncated file is
+// downloaded again instead of being padded.
+bool HttpTask::holds(const TransferRecord& record) const
+{
+  int64_t end = 0;
+  for (const auto& range : record.completed) {
+    end = std::max(end, range.second);
+  }
+  const auto suffix = storedSuffix(record.path);
+  if (!suffix || fileSize(record.path + *suffix) >= end) {
+    return true;
+  }
+  log::info("{}: {} is shorter than its record; it is downloaded again",
+            gidText(gid()), record.path + *suffix);
+  return false;
+}
+
+bool HttpTask::trusted(const TransferRecord& record) const
+{
+  int64_t covered = 0;
+  for (const auto& [begin, end] : record.completed) {
+    covered += end - begin;
+  }
+  if (record.totalLength > 0 && covered >= record.totalLength) {
+    log::info("{}: {} was already downloaded; its record is dropped",
+              gidText(gid()), record.path);
+    return false;
+  }
+  return holds(record);
+}
+
 std::optional<TransferRecord> HttpTask::claimRecord(const std::string& path)
 {
   if (options().flag("remove-control-file") || options().flag("dry-run") ||
       engine().writing(path, gid())) {
+    return std::nullopt;
+  }
+  if (const auto found = engine().state().findTransfer(path, gid());
+      found && !trusted(*found)) {
+    engine().state().removeTransfer(found->gid);
     return std::nullopt;
   }
   // Without --continue, the file this engine left unfinished is continued
@@ -1971,6 +2022,9 @@ void HttpTask::succeed()
   }
   phase_ = Phase::Done;
   leaveHost();
+  // The engine checkpoints a task once more when it reports completion; the
+  // record must not come back then.
+  succeeded_ = true;
   engine().state().removeTransfer(gid());
   log::notice("Download complete: {}", path_);
   complete();
@@ -2283,7 +2337,7 @@ void HttpTask::tick()
 void HttpTask::checkpoint()
 {
   if (path_.empty() || planner_.length() <= 0 || options().flag("dry-run") ||
-      phase_ == Phase::Restarting ||
+      phase_ == Phase::Restarting || succeeded_ ||
       (phase_ == Phase::Done && state() == TaskState::Complete)) {
     return;
   }
@@ -2313,6 +2367,10 @@ void HttpTask::loadProgress()
 std::optional<TransferRecord> HttpTask::storedRecord()
 {
   auto record = engine().state().loadTransfer(gid());
+  if (record && !holds(*record)) {
+    engine().state().removeTransfer(gid());
+    record.reset();
+  }
   if (!record && !options().get("out").empty()) {
     // A retry submitted as a new task names the file it continues; it claims
     // the record when added, before the failed task's result is removed.
