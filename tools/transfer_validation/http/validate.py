@@ -231,6 +231,38 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
                 } if nonzero else dribbled({"ETag": etag.strip('"'),
                                             "Last-Modified": modified}),
             })
+        # cloud.mail.ru answers the open range of the first request with
+        # "bytes 0-/SIZE": the body still starts at byte 0, and later bounded
+        # ranges are answered normally.
+        open_tail = dribbled({"ETag": etag, "Last-Modified": modified,
+                              "Date": formatdate(usegmt=True)})
+        open_tail["headers"]["Content-Range"] = f"bytes 0-/{size}"
+        wiremock.stub({
+            "priority": 1,
+            "request": {"method": "GET", "url": "/payload.bin?case=open-tail",
+                        "headers": {"Range": {"matches": "bytes=0-.*"}}},
+            "response": open_tail,
+        })
+        wiremock.stub({
+            "priority": 2,
+            "request": {"method": "GET", "url": "/payload.bin?case=open-tail"},
+            "response": {"proxyBaseUrl": caddy.base_url},
+        })
+        # QQ Mail attachments answer "bytes=0-0" with 200 and only that byte,
+        # under a range given with the wrong status, or with no range at all.
+        wiremock.stub({
+            "priority": 1,
+            "request": {"method": "GET", "url": "/payload.bin?case=range-as-200",
+                        "headers": {"Range": {"equalTo": "bytes=0-0"}}},
+            "response": {"status": 200, "body": "x",
+                         "headers": {"Content-Range": f"bytes 0-0/{size}"}},
+        })
+        wiremock.stub({
+            "priority": 1,
+            "request": {"method": "GET", "url": "/payload.bin?case=byte-as-200",
+                        "headers": {"Range": {"equalTo": "bytes=0-0"}}},
+            "response": {"status": 200, "body": "x"},
+        })
         # A server that never offers ranges answers every request in full.
         wiremock.stub({
             "priority": 1,
@@ -242,8 +274,11 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
             if case == "changed-200":
                 response = {**whole, "headers": {"ETag": '"changed"'}}
             elif case == "changed-206":
+                # A changed file has a new date as well; a new tag alone
+                # under the same date and length reads as a rotating tag.
                 response = {"proxyBaseUrl": caddy.base_url,
-                            "headers": {"ETag": '"changed"'}}
+                            "headers": {"ETag": '"changed"',
+                                        "Last-Modified": "Mon, 07 Sep 2026 08:00:00 GMT"}}
             elif case in ("changed-412", "416"):
                 response = {"status": 412 if case == "changed-412" else 416}
             wiremock.stub({
@@ -607,6 +642,7 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
                       f"{wiremock.base_url}/download?token=fixture",
                       {"stream-max-connections": str(connections)})
             check("bare-etag.bin", f"{wiremock.base_url}/payload.bin?case=bare-etag")
+            check("open-tail.bin", f"{wiremock.base_url}/payload.bin?case=open-tail")
             check("fresh-date.bin", f"{wiremock.base_url}/payload.bin?case=fresh-date")
             automatic_url = f"{caddy.base_url}/{quote(automatic_name)}"
             for connections in (1, 64):
@@ -629,6 +665,10 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
                 "redirect": engine.rpc.call("aria2.probe", [f"{wiremock.base_url}/download?token=fixture"]),
                 "empty": engine.rpc.call("aria2.probe", [f"{caddy.base_url}/empty.bin"]),
                 "missing": engine.rpc.call("aria2.probe", [f"{caddy.base_url}/missing.bin"]),
+                "range-as-200": engine.rpc.call(
+                    "aria2.probe", [f"{wiremock.base_url}/payload.bin?case=range-as-200"]),
+                "byte-as-200": engine.rpc.call(
+                    "aria2.probe", [f"{wiremock.base_url}/payload.bin?case=byte-as-200"]),
             }
             for case in ("direct", "redirect"):
                 probe = probes[case]
@@ -642,6 +682,11 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
                 raise RuntimeError(f"Probe of an empty file: {probes['empty']}")
             if probes["missing"]["status"] != "404" or "error" not in probes["missing"]:
                 raise RuntimeError(f"Probe of a missing file: {probes['missing']}")
+            # The byte asked for is not taken for the whole file (connect#123).
+            if probes["range-as-200"].get("totalLength") != str(size):
+                raise RuntimeError(f"Probe ignored Content-Range on 200: {probes['range-as-200']}")
+            if "totalLength" in probes["byte-as-200"]:
+                raise RuntimeError(f"Probe took one byte for the file: {probes['byte-as-200']}")
             results["probe"] = "passed"
             for name in ("empty.bin", "tiny.bin"):
                 check(name, f"{caddy.base_url}/{name}",
@@ -800,6 +845,10 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
                    and (not r["range"] or r["range"].startswith("bytes=0-"))
                    for r in requests) != 1:
                 raise RuntimeError("Range fallback fetched the file more than once")
+            # "bytes 0-/SIZE" places its body; the download still splits.
+            if not any(r["url"] == "/payload.bin?case=open-tail" and r["range"]
+                       and not r["range"].startswith("bytes=0-") for r in requests):
+                raise RuntimeError("An open Content-Range disabled ranged requests")
             fresh = [r for r in requests if r["url"] == "/payload.bin?case=fresh-date"]
             if (not any(r["range"] and not r["range"].startswith("bytes=0-") for r in fresh)
                     or any(r["ifRange"] or r["ifMatch"] or r["ifUnmodifiedSince"]

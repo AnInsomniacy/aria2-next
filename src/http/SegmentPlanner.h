@@ -74,6 +74,8 @@ public:
   void release(int id) { workers_.erase(id); }
   // Received bytes that turned out bad and are needed again.
   void forget(int64_t begin, int64_t end) { received_.remove(begin, end); }
+  // Everything received counts no more: the file is written again from byte 0.
+  void forgetAll() { received_.clear(); }
   const Worker* worker(int id) const;
   const std::map<int, Worker>& workers() const { return workers_; }
   bool complete() const;

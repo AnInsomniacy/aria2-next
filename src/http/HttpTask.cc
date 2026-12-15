@@ -784,6 +784,16 @@ void HttpTask::launch()
       if (!workers_.empty()) {
         break;
       }
+      // Its body overwrites the file from byte 0, so what was received before
+      // counts again only once it arrives again: progress restarts instead of
+      // standing still until the new stream passes the old position (#878).
+      if (const auto lost = planner_.received().total(); lost > 0) {
+        log::notice("{}: the server ignores byte ranges; downloading again "
+                    "from byte 0 ({} bytes received before)",
+                    gidText(gid()), lost);
+        planner_.forgetAll();
+        persisted_.clear();
+      }
       planner_.place(id, 0,
                      planner_.length() >= 0 ? planner_.length() : unbounded);
       ++nextWorkerId_;

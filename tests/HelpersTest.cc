@@ -25,6 +25,13 @@ TEST_CASE("content ranges")
   CHECK_FALSE(http::parseContentRange("bytes 9-0/10"));
   CHECK_FALSE(http::parseContentRange("items 0-9/10"));
   CHECK(http::parseContentRange("bytes=0-9/10")->last == 9);
+  // cloud.mail.ru leaves out the last byte of an open range.
+  const auto open = http::parseContentRange("bytes 1000-/28747699278");
+  REQUIRE(open);
+  CHECK(open->first == 1000);
+  CHECK(open->last == 28747699277);
+  CHECK(open->total == 28747699278);
+  CHECK_FALSE(http::parseContentRange("bytes 1000-/*"));
   // A 206 without Content-Range: the open tail, or exactly the bounded span.
   const auto tail = http::impliedContentRange(0, http::unbounded, 1000);
   REQUIRE(tail);

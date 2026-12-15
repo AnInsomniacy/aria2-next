@@ -97,6 +97,17 @@ private:
     else if (result.status == 200) {
       result.size = contentLength_;
       result.resumable = acceptRanges_;
+      if (range) {
+        // The range was honoured under the wrong status code.
+        result.size = range->total;
+        result.resumable = true;
+      }
+      else if (contentLength_ == 1) {
+        // Some servers (QQ Mail attachments) send just the byte asked for
+        // with 200 and no Content-Range. A one-byte file looks the same, so
+        // the size is left unknown rather than trusted (connect#123).
+        result.size = -1;
+      }
     }
     if (!complete_) {
       result.error = *errorText() ? errorText() : curl_easy_strerror(code);

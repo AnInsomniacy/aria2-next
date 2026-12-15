@@ -31,7 +31,8 @@ struct ContentRange {
   int64_t total = -1; // -1: unknown ("*")
 };
 
-// "bytes 100-199/1000" or "bytes 100-199/*"; "bytes=" is accepted as well.
+// "bytes 100-199/1000" or "bytes 100-199/*"; "bytes=" is accepted as well,
+// and so is "bytes 100-/1000", which some servers send for an open range.
 std::optional<ContentRange> parseContentRange(std::string_view value);
 // Where the body of a 206 without Content-Range belongs, when its length
 // leaves one answer: the tail of a request open to the end (`requestEnd` is

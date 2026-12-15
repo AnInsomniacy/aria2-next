@@ -238,11 +238,17 @@ std::optional<ContentRange> parseContentRange(std::string_view value)
     return std::nullopt;
   }
   const auto first = text::toInt(value.substr(0, dash));
-  const auto last = text::toInt(value.substr(dash + 1, slash - dash - 1));
+  const auto total = text::toInt(value.substr(slash + 1));
+  const auto lastText = text::trim(value.substr(dash + 1, slash - dash - 1));
+  // Some servers (cloud.mail.ru) answer an open range "bytes=N-" with
+  // "bytes N-/TOTAL". The body still starts at N and runs to the end of the
+  // file, which the total places.
+  const auto last = lastText.empty() && total && *total > 0
+                        ? std::optional<int64_t>(*total - 1)
+                        : text::toInt(lastText);
   if (!first || !last || *first < 0 || *last < *first) {
     return std::nullopt;
   }
-  const auto total = text::toInt(value.substr(slash + 1));
   return ContentRange{*first, *last, total.value_or(-1)};
 }
 
