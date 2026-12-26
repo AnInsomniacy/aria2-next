@@ -112,6 +112,37 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
                 },
                 "response": {"status": 403},
             })
+        # Edge WAF / rate-limit 567 (e.g. TencentEdgeOne, rayburst#886):
+        # extra ranged requests beside an active transfer are refused with 567.
+        for state, following in (("Started", "refused-1"), ("refused-1", "refused-2"),
+                                 ("refused-2", "Recovered")):
+            wiremock.stub({
+                "priority": 1,
+                "scenarioName": "capped-567",
+                "requiredScenarioState": state,
+                "newScenarioState": following,
+                "request": {
+                    "method": "GET", "url": "/payload.bin?case=capped-567",
+                    "headers": {"Range": {"matches": "bytes=[1-9][0-9]*-.*"}},
+                },
+                "response": {
+                    "status": 567,
+                    "headers": {"Content-Type": "text/html"},
+                    "body": "<html>challenge</html>",
+                },
+            })
+        # Persistent 567 challenge must back off and fail honestly even when
+        # max-tries=0 instead of looping forever at 0 B/s.
+        for case in ("persistent-567", "mirror-567"):
+            wiremock.stub({
+                "priority": 1,
+                "request": {"method": "GET", "url": f"/payload.bin?case={case}"},
+                "response": {
+                    "status": 567,
+                    "headers": {"Content-Type": "text/html"},
+                    "body": "<html>challenge</html>",
+                },
+            })
         wiremock.stub({
             "priority": 1,
             "request": {
@@ -707,6 +738,32 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
                       f"{wiremock.base_url}/payload.bin?case={case}")
             check("capped-403.bin", f"{wiremock.base_url}/payload.bin?case=capped-403",
                   {"max-download-limit": "4M"})
+            capped_567_gid = check(
+                "capped-567.bin", f"{wiremock.base_url}/payload.bin?case=capped-567",
+                {"max-download-limit": "4M", "retry-wait": "0"})
+            persistent_567_gid = engine.add_uri(
+                f"{wiremock.base_url}/payload.bin?case=persistent-567",
+                {**options, "out": "persistent-567.bin", "max-tries": "0",
+                 "max-file-not-found": "3", "retry-wait": "0"})
+            persistent_567 = engine.rpc.wait_status(persistent_567_gid, "error", 30)
+            if (persistent_567.get("errorCode") != "29"
+                    or persistent_567.get("errorMessage") != "HTTP 567"):
+                raise RuntimeError(
+                    f"Persistent HTTP 567 failed unexpectedly: {persistent_567}")
+            engine.rpc.call("aria2.removeDownloadResult", [persistent_567_gid])
+            mirror_567_gid = str(engine.rpc.call("aria2.addUri", [
+                [
+                    f"{wiremock.base_url}/payload.bin?case=mirror-567",
+                    f"{caddy.base_url}/payload.bin",
+                ],
+                {**options, "out": "mirror-567.bin", "max-tries": "0",
+                 "max-file-not-found": "3", "retry-wait": "0"},
+            ]))
+            engine.rpc.wait_status(mirror_567_gid, "complete", 30)
+            mirror_path = run.downloads / "mirror-567.bin"
+            if sha256(mirror_path) != expected:
+                raise RuntimeError("mirror-567.bin has the wrong digest")
+            results["mirror-567.bin"] = "passed"
             # Retried as a new task naming the same file, as Rayburst does, the
             # download continues from the failed task's record: the allocated
             # file has its full length with holes (rayburst#767).
@@ -875,6 +932,18 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
                         answered[0] + setup < r["time"] < answered[0] + 1
                         for r in requests if r["url"] == url):
                     raise RuntimeError(f"HTTP {code} retry was not honoured")
+            # Persistent HTTP 567 must stop after exactly 3 stalled windows
+            # with exponential backoff (1 s, then 2 s).
+            persistent_567_reqs = sorted(
+                (r for r in requests if r["url"] == "/payload.bin?case=persistent-567"),
+                key=lambda r: r["time"],
+            )
+            if len(persistent_567_reqs) != 3:
+                raise RuntimeError(
+                    f"Persistent HTTP 567 sent {len(persistent_567_reqs)} requests instead of 3")
+            if (persistent_567_reqs[1]["time"] - persistent_567_reqs[0]["answered"] < 0.85
+                    or persistent_567_reqs[2]["time"] - persistent_567_reqs[1]["answered"] < 1.85):
+                raise RuntimeError("Persistent HTTP 567 did not back off exponentially")
             stalled = [value for value in ranges("tail")
                        if value and re.fullmatch(tail_range, value)]
             if len(stalled) < 2:
@@ -998,6 +1067,13 @@ def validate(run: RunDirectory, engine_path: Path | None) -> dict[str, object]:
         delay = re.search(rf"{tail_gid}: .*retry in (\d+) ms", retry_log)
         if not delay or int(delay[1]) < 10000:
             raise RuntimeError("Retry diagnostics omit the actual scheduled wait")
+        if not re.search(rf"{capped_567_gid}: server overloaded \(HTTP 567\)", retry_log):
+            raise RuntimeError("capped-567 did not trigger overload handling")
+        if not re.search(
+            rf"{persistent_567_gid}: .*refused repeatedly \(HTTP 567\); giving up on source",
+            retry_log,
+        ):
+            raise RuntimeError("persistent-567 did not log giving up on source")
 
     return {"sha256": expected, "runs": results}
 
