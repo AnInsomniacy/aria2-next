@@ -10,6 +10,7 @@
 #include "disk/Output.h"
 #include "http/Checksum.h"
 #include "http/Client.h"
+#include "http/HostPool.h"
 #include "http/Request.h"
 #include "http/Worker.h"
 #include "media/MediaTask.h"
@@ -449,6 +450,8 @@ void HttpTask::reset()
                 Slot{});
   for (auto& source : sources_) {
     source.active = 0;
+    source.rateLimited = 0;
+    source.lastOverloadAt.reset();
     source.failures = 0;
     source.readyAt = {};
     source.etag.clear();
@@ -1051,6 +1054,8 @@ void HttpTask::accept(Worker& worker)
   }
   worker.accepted = true;
   source.failures = 0;
+  source.rateLimited = 0;
+  source.lastOverloadAt.reset();
   syncHost();
   if (source.etag.empty() && source.lastModified.empty()) {
     source.etag = tagsRotate_ ? std::string() : tag;
@@ -1659,48 +1664,78 @@ void HttpTask::failedResponse(Worker& worker, int code)
       }
       return;
     }
-    // A 403 to one more connection while this download's others deliver is
-    // the server capping connections per client, as pixeldrain does
-    // (rayburst#767), not its answer for the file.
-    const bool capped = status == 403 && receiving > 0;
+    // A 403 or edge WAF/rate-limit 567 to one more connection while this
+    // download's others deliver is the server capping connections per client
+    // (rayburst#767, rayburst#886), not its answer for the file.
+    const bool edgeBlocked = status == 567;
+    const bool capped = (status == 403 || edgeBlocked) && receiving > 0;
     if (capped) {
       source.refusesMore = true;
     }
-    if (status == 429 || status == 503 || capped) {
+    if (isOverloadStatus(status) || capped) {
       auto& hosts = engine().http().hosts();
-      auto wait =
-          backoff(slots_[slot].failures, options().integer("retry-wait"));
-      if (const auto seconds = text::toInt(retryAfter)) {
-        // Retry-After raises the configured wait, never shortens it.
-        wait = std::max<Clock::duration>(
-            wait, std::chrono::seconds(std::min<int64_t>(*seconds, 600)));
-      }
-      // The server asked for a pause: no new request reaches it before the
-      // wait; running transfers continue.
-      const auto now = Clock::now();
-      source.readyAt = now + wait;
-      // An entry point handing out destinations is not the server that
-      // carries the transfers, and one mirror's overload is not the
-      // others': only that source waits then.
-      if (pooled() && (!source.refreshing || redirected)) {
-        syncHost();
-        hosts.overloaded(this, sent, now, now + wait);
-      }
       // Transfers from the server, this download's and others', show that
       // it works; only a server that lets nothing through fails attempts.
       int transferring = receiving;
       if (pooled()) {
         transferring = std::max(transferring, hosts.transferring(this));
       }
-      log::info(
-          "{}: server overloaded (HTTP {}); {} connection(s), retry in {} ms",
-          gidText(gid()), status, allowedConnections(),
-          std::chrono::duration_cast<std::chrono::milliseconds>(wait).count());
+      const bool stalled = transferring == 0;
+      const auto now = Clock::now();
+      // Count one stalled overload attempt per window so a parallel fan-out
+      // answered together does not exhaust the budget in a single burst.
+      const bool freshWindow =
+          !source.lastOverloadAt || sent >= *source.lastOverloadAt;
+      if (stalled && freshWindow) {
+        source.lastOverloadAt = now;
+        ++source.rateLimited;
+      }
+      const auto retryWaitOpt = options().integer("retry-wait");
+      const int attempt = stalled ? source.rateLimited : slots_[slot].failures;
+      const auto wait = std::max(
+          backoff(attempt, retryWaitOpt),
+          overloadRetryWait(attempt, retryWaitOpt, text::toInt(retryAfter),
+                            stalled));
+      // The server asked for a pause: no new request reaches it before the
+      // wait; running transfers continue. Never shorten an earlier backoff.
+      source.readyAt = std::max(source.readyAt, now + wait);
+      // An entry point handing out destinations is not the server that
+      // carries the transfers, and one mirror's overload is not the
+      // others': only that source waits then.
+      if (pooled() && (!source.refreshing || redirected)) {
+        syncHost();
+        hosts.overloaded(this, sent, now, source.readyAt);
+      }
+      const auto maxOverload =
+          std::max<int64_t>(options().integer("max-file-not-found"), 1);
+      if (stalled && source.rateLimited >= maxOverload) {
+        source.dead = true;
+      }
+      if (source.dead) {
+        log::info("{}: {} refused repeatedly (HTTP {}); giving up on source "
+                  "(attempt {}/{})",
+                  gidText(gid()), uri::redact(source.uri), status,
+                  source.rateLimited, maxOverload);
+      }
+      else if (stalled) {
+        log::info("{}: server overloaded (HTTP {}); {} connection(s), "
+                  "attempt {}/{}, retry in {} ms",
+                  gidText(gid()), status, allowedConnections(),
+                  source.rateLimited, maxOverload,
+                  std::chrono::duration_cast<std::chrono::milliseconds>(wait)
+                      .count());
+      }
+      else {
+        log::info(
+            "{}: server overloaded (HTTP {}); {} connection(s), retry in {} ms",
+            gidText(gid()), status, allowedConnections(),
+            std::chrono::duration_cast<std::chrono::milliseconds>(wait).count());
+      }
       if (allDead()) {
         abort(ErrorCode::ServiceUnavailable, fmt::format("HTTP {}", status));
         return;
       }
-      if (transferring == 0) {
+      if (stalled) {
         // Nothing gets through: this counts as a failed attempt.
         slotFailed(slot, ErrorCode::ServiceUnavailable,
                    fmt::format("HTTP {}", status), wait);

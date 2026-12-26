@@ -118,3 +118,63 @@ TEST_CASE("host pool keeps servers apart and forgets idle ones")
   CHECK(pool.limit("https://b:443") == 0);
   CHECK(pool.allowance(V) == 16);
 }
+
+TEST_CASE("host pool drops to one connection when nothing is delivering")
+{
+  http::HostPool pool;
+  const auto start = Clock::now();
+  pool.update(V, "https://edge:443", 64, 48 << 20, 0);
+  pool.overloaded(V, start, start, start + 10s);
+  CHECK(pool.limit("https://edge:443") == 1);
+  CHECK(pool.allowance(V) == 1);
+  CHECK(pool.readyAt(V) == start + 10s);
+
+  // Calm recovery does not start until the scheduled pause has elapsed.
+  pool.tick(start + 10s);
+  CHECK(pool.allowance(V) == 1);
+  pool.tick(start + 14s);
+  CHECK(pool.allowance(V) == 1);
+  pool.tick(start + 15s);
+  CHECK(pool.allowance(V) == 2);
+}
+
+TEST_CASE("overload status and retry backoff policy")
+{
+  CHECK(http::isOverloadStatus(429));
+  CHECK(http::isOverloadStatus(503));
+  CHECK(http::isOverloadStatus(567));
+  CHECK_FALSE(http::isOverloadStatus(403));
+  CHECK_FALSE(http::isOverloadStatus(404));
+  CHECK_FALSE(http::isOverloadStatus(500));
+
+  // Configured retry-wait acts as a floor even with a shorter Retry-After.
+  CHECK(http::overloadRetryWait(1, 10, 1, false) == 10s);
+  CHECK(http::overloadRetryWait(5, 10, 1, false) == 10s);
+  CHECK(http::overloadRetryWait(1, 0, 3, false) == 3s);
+  CHECK(http::overloadRetryWait(1, 0, std::nullopt, false) == 0s);
+
+  // Retry-After is capped at 600 s.
+  CHECK(http::overloadRetryWait(1, 0, 9999, false) == 600s);
+  CHECK(http::overloadRetryWait(1, 10, 9999, true) == 600s);
+
+  // Stalled overload backs off exponentially up to 60 s.
+  CHECK(http::overloadRetryWait(1, 10, std::nullopt, true) == 10s);
+  CHECK(http::overloadRetryWait(2, 10, std::nullopt, true) == 20s);
+  CHECK(http::overloadRetryWait(3, 10, std::nullopt, true) == 40s);
+  CHECK(http::overloadRetryWait(4, 10, std::nullopt, true) == 60s);
+  CHECK(http::overloadRetryWait(10, 10, std::nullopt, true) == 60s);
+
+  // With retry-wait=0, stalled retries still space out from 1 s to 60 s.
+  CHECK(http::overloadRetryWait(1, 0, std::nullopt, true) == 1s);
+  CHECK(http::overloadRetryWait(2, 0, std::nullopt, true) == 2s);
+  CHECK(http::overloadRetryWait(3, 0, std::nullopt, true) == 4s);
+  CHECK(http::overloadRetryWait(7, 0, std::nullopt, true) == 60s);
+
+  // A configured retry-wait above the cap is never shortened.
+  CHECK(http::overloadRetryWait(1, 120, std::nullopt, true) == 120s);
+  CHECK(http::overloadRetryWait(5, 120, std::nullopt, true) == 120s);
+
+  // Non-positive failure counts and huge retry-wait values stay safe.
+  CHECK(http::overloadRetryWait(0, 10, std::nullopt, true) == 10s);
+  CHECK(http::overloadRetryWait(6, 1000, std::nullopt, true) == 1000s);
+}

@@ -69,6 +69,8 @@ private:
     std::string host;
     int active = 0;
     int notFound = 0;
+    int rateLimited = 0; // consecutive stalled overload windows (429/503/567)
+    std::optional<Clock::time_point> lastOverloadAt{};
     int failures = 0;            // consecutive, reset by a valid response
     Clock::time_point readyAt{}; // backing off until
     bool dead = false;

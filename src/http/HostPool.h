@@ -5,10 +5,24 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace aria2::http {
+
+// HTTP statuses that signal temporary overload, rate limiting or edge WAF
+// throttling (567 is TencentEdgeOne's non-standard challenge/rate-limit code,
+// rayburst#886).
+bool isOverloadStatus(int status);
+
+// Computes how long to pause before retrying after an overload response.
+// `retryWait` (seconds) is always a lower bound; `Retry-After` (capped at
+// 600 s) may only extend it. When `escalate` is true (nothing is delivering),
+// the wait backs off exponentially up to 60 s (or `retryWait` if larger).
+Clock::duration overloadRetryWait(int failures, int64_t retryWait,
+                                  std::optional<int64_t> retryAfter,
+                                  bool escalate);
 
 // Connections to one server, shared by every download from it.
 //
@@ -38,8 +52,9 @@ public:
 
   // Connections the member may hold now.
   int allowance(Member member) const;
-  // The member's host answered 429 or 503 to a request sent at `sent`; no
-  // request reaches it before `readyAt`.
+  // The member's host answered an overload status (429, 503, 567) or capped
+  // parallel connections to a request sent at `sent`; no request reaches it
+  // before `readyAt`.
   void overloaded(Member member, Clock::time_point sent, Clock::time_point now,
                   Clock::time_point readyAt);
   // Connections delivering from the member's host, over all its downloads.

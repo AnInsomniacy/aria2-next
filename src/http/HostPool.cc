@@ -13,7 +13,39 @@ using namespace std::chrono_literals;
 constexpr auto calmPeriod = 5s;
 // Pause after repeated refusals: 1 s, doubling up to this.
 constexpr auto maxPause = 8s;
+// Exponential backoff cap (seconds) when no connection is delivering.
+constexpr int64_t maxOverloadWaitSeconds = 60;
+// Upper bound for server-supplied Retry-After (seconds).
+constexpr int64_t maxRetryAfterSeconds = 600;
 } // namespace
+
+bool isOverloadStatus(int status)
+{
+  return status == 429 || status == 503 || status == 567;
+}
+
+Clock::duration overloadRetryWait(int failures, int64_t retryWait,
+                                  std::optional<int64_t> retryAfter,
+                                  bool escalate)
+{
+  int64_t seconds = retryWait > 0 ? retryWait : 0;
+  if (escalate) {
+    const int step = std::clamp(failures - 1, 0, 6);
+    const int64_t base = retryWait > 0 ? retryWait : 1;
+    const int64_t scaled = base >= maxOverloadWaitSeconds
+                               ? base
+                               : std::min<int64_t>(maxOverloadWaitSeconds,
+                                                   base << step);
+    seconds = std::max(seconds, scaled);
+  }
+  Clock::duration wait = std::chrono::seconds(seconds);
+  if (retryAfter && *retryAfter > 0) {
+    wait = std::max<Clock::duration>(
+        wait, std::chrono::seconds(
+                  std::min<int64_t>(*retryAfter, maxRetryAfterSeconds)));
+  }
+  return wait;
+}
 
 void HostPool::update(Member member, const std::string& host, int wanted,
                       int64_t remaining, int transferring)
@@ -208,7 +240,10 @@ void HostPool::tick(Clock::time_point now)
       it = hosts_.erase(it);
       continue;
     }
-    if (state.limit > 0 && now - state.calmSince >= calmPeriod) {
+    // Require a full calm period after the scheduled pause expires before
+    // raising the connection limit again.
+    if (state.limit > 0 && now >= state.readyAt &&
+        now - std::max(state.calmSince, state.readyAt) >= calmPeriod) {
       state.limit = state.limit + 1 >= wanted ? 0 : state.limit + 1;
       state.strikes = 0;
       state.calmSince = now;
